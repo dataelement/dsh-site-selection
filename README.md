@@ -17,15 +17,15 @@ DSH (DeepSeek Harness) 插件。**在真实三维城市地图上点任意位置�
 - **踩点闭环** — 待看 → 看过 → 上会中 → 签约 / 否决，每一步在列表里一键推进；定案有记录、能撤回
 - **换城市一条命令** — `fetch-city.mjs` 建好数据集，重启即可用，不改代码
 
-## Desktop 工作台适配（1.2.2）
+## Desktop 工作台适配（1.3.0）
 
-需要提供 `desktopWorkbenches.register`、`isActive` 与 `ownsSession` 的 DSH Desktop。安装提供方插件后，在「工作台市场」添加并打开「门店选址」，入口固定、仓库身份和会话归属由 Desktop 管理。运行时 ID 为 `wb-dataelement-dsh-site-selection`；市场条目通过 `legacyWorkbenchIds: [site-selection]` 授权 Desktop 把旧安装的状态、收藏和会话归属迁移到仓库身份。
+需要提供 `desktopWorkbenches.register`、`isActive` 与 `ownsSession` 的 DSH Desktop（Harness 0.2 系列）。在「工作台市场」安装「门店选址」后，按顶部提示「立即重启」或使用菜单「Harness → 重启 Harness」，再从左上角「工作台」切换区域打开。入口、仓库身份和会话归属由 Desktop 管理：工作台身份就是仓库 `dataelement/dsh-site-selection`，注册时不再声明运行时 ID；市场条目保留 `workbenchId` 与 `legacyWorkbenchIds: [site-selection]`，供 Desktop 把旧安装的状态、收藏和会话归属迁移到仓库身份。
 
-业务区域默认在左侧占 65%，可折叠；右侧保留唯一的原生 Agent 会话。插件不覆盖侧边栏、设置、模式切换和公共导航。新建选址项目时会请求 Desktop 建立并打开该工作台的原生会话；模式、模型、工具和权限遵循原生会话。
+业务区域默认在左侧占 65%，可折叠；右侧保留唯一的原生 Agent 会话。顶栏声明为紧凑模式（`headerLayout: 'compact'`），窗口拖动和 macOS 系统按钮避让由 Desktop 处理。插件不覆盖侧边栏、设置、模式切换和公共导航。新建选址项目时会请求 Desktop 建立并打开该工作台的原生会话；模式、模型、工具和权限遵循原生会话。
 
-打开工作台即可在业务面板选择、新建和编辑选址项目。新建项目会自动建立并打开工作台会话，把开场白填入原生草稿供用户确认，不会自动发送；打开已有项目不自动创建会话，仍可在没有会话时浏览和编辑。**选址项目是业务资料，DSH 工作区是原生项目文件夹**，两者不要求相同。多个会话可以使用同一个选址项目；每个会话记住自己的选址项目选择，重启后恢复。旧 project.sessionId 仅作为兼容的选择提示，不抢占旧会话或恢复旧工作区。
+打开工作台即可在业务面板选择、新建和编辑选址项目。新建项目时先由你在系统目录选择器中选择或新建项目文件夹，取消则不创建任何文件；确认后项目文件只写入该文件夹，并自动建立并打开工作台会话，把开场白填入原生草稿供用户确认，不会自动发送；打开已有项目不自动创建会话，仍可在没有会话时浏览和编辑。**选址项目是业务资料，DSH 工作区是原生项目文件夹**，两者不要求相同。多个会话可以使用同一个选址项目；每个会话记住自己的选址项目选择，重启后恢复。旧 project.sessionId 仅作为兼容的选择提示，不抢占旧会话或恢复旧工作区。
 
-会话对应的项目选择保存在数据根目录的 `.desktop-session-projects.json`；尚无会话时，最近选择保存在当前 Desktop 来源的 localStorage。新建项目时 Desktop 使用该项目文件夹建立会话；之后创建的会话会继承正在浏览的项目，已有会话的明确选择优先。切换工作台或会话保留已挂载业务 iframe，消息只有在对应工作台和会话处于前台时才会追加到原生草稿，不自动发送，不覆盖原文。离开整个工作台页面或重启前，请保存业务表单修改。
+会话对应的项目选择保存在 DSH 数据目录 `site-selection/session-projects.json`；尚无会话时，最近选择保存在当前 Desktop 来源的 localStorage。新建项目时 Desktop 使用该项目文件夹建立会话；之后创建的会话会继承正在浏览的项目，已有会话的明确选择优先。切换工作台或会话保留已挂载业务 iframe，消息只有在对应工作台和会话处于前台时才会追加到原生草稿，不自动发送，不覆盖原文。离开整个工作台页面或重启前，请保存业务表单修改。
 
 开发及安装包检查：
 
@@ -34,7 +34,7 @@ npm run check
 npm pack --dry-run
 ```
 
-包包含客户端、服务端、城市数据与样例。`workbench.json` 仅保留给旧版工具读取；现行市场以 `package.json`、运行时注册和仓库中的真实截图为准。插件加载由宿主插件安装机制完成；注册后才可与市场条目合并。公开市场收录仍需在 `awesome-dsh-workbench` 单独提交目录 PR。
+包包含客户端、服务端、城市数据与样例。安装契约以 `package.json`、运行时注册和仓库中的真实截图为准，不再附带 `workbench.json`。插件加载由宿主插件安装机制完成；注册后才可与市场条目合并。公开市场收录仍需在 `awesome-dsh-workbench` 单独提交目录 PR。
 
 ### 发布 GitHub Release 安装包
 
@@ -45,7 +45,7 @@ npm run check
 npm run pack:release
 ```
 
-脚本会使用 `npm pack` 生成 `dist/dsh-site-selection.tgz`，检查市场要求的入口和 bundle patch、8 MiB 下载限制及解包限制，并输出 SHA-256。发布正式 GitHub Release 时，tag 与 `package.json` 版本保持一致（例如 `v1.2.2`），上传这个文件，且每个版本都使用相同的附件名，以便目录累计历史下载次数。发布后，在 `awesome-dsh-workbench` 的 `data/workbenches/dataelement__dsh-site-selection.yml` 中填写：
+脚本会使用 `npm pack` 生成 `dist/dsh-site-selection.tgz`，检查市场要求的入口和 bundle patch、8 MiB 下载限制及解包限制，并输出 SHA-256。发布正式 GitHub Release 时，tag 与 `package.json` 版本保持一致（例如 `v1.3.0`），上传这个文件，且每个版本都使用相同的附件名，以便目录累计历史下载次数。发布后，在 `awesome-dsh-workbench` 的 `data/workbenches/dataelement__dsh-site-selection.yml` 中填写：
 
 ```yaml
 tarball: https://github.com/dataelement/dsh-site-selection/releases/latest/download/dsh-site-selection.tgz
@@ -65,7 +65,7 @@ tarball: https://github.com/dataelement/dsh-site-selection/releases/latest/downl
 
 ## 数据和能力边界
 
-保留地图、评分、点位/铺源/项目增删改查与踩点记录。地图/评分使用随包城市数据，可离线使用；模拟商业数据在页面内标明，不作为真实测量数据。通过「交给 DSH」把项目路径与点位上下文追加到当前草稿，文件访问仍需原生会话的工具及授权，不自动扩大工作区权限。项目删除只移动到 `.trash/`，不删除 DSH 会话或工作区；移除工作台入口也不清除业务资料。
+保留地图、评分、点位/铺源/项目增删改查与踩点记录。地图/评分使用随包城市数据，可离线使用；模拟商业数据在页面内标明，不作为真实测量数据。通过「交给 DSH」把项目路径与点位上下文追加到当前草稿，文件访问仍需原生会话的工具及授权，不自动扩大工作区权限。「从列表移除」项目只把它移出项目菜单，不删除、不移动项目文件夹，也不删除 DSH 会话或工作区；移除工作台入口也不清除业务资料。
 
 所有 API 和 iframe 静态资源使用宿主 connection 的请求校验与认证。写请求要求同源 JSON；文件读取拒绝符号链接跨出选址项目；iframe 消息校验来源窗口、同源、项目、当前会话及工作台归属。
 
@@ -168,8 +168,9 @@ Overpass 是免费服务，一个城区要跑一阵子。**中断了重跑同一
 | 三维建筑 | 3011 栋（最高 528m） | 4459 栋（最高 632m） | 4195 栋（最高 440m） |
 | 模拟铺源 | 2700 | 1900 | 1300 |
 
-项目文件落在 `~/Documents/DSH 选址项目/<项目名>/`，可用 `DSH_SITE_SELECTION_ROOT` 改。
-删除项目只是移到同目录的 `.trash/`，不会真删。
+项目文件只保存在你新建项目时选择的文件夹里；工作台自己的项目清单保存在 DSH 数据目录的 `site-selection/projects.json`。
+1.3.0 之前的版本把项目放在 `~/Documents/DSH 选址项目/`：升级后首次打开会把那里已有的项目加入清单，原文件不动，工作台也不会再创建这个文件夹。
+项目文件夹被移动或删除时，项目菜单会标出「找不到项目文件夹」，点击即可重新选择它的新位置；工作台不会在原位置重建空项目。移动过的项目也可以用「打开已有项目文件夹」重新加入。
 
 ## 命令行（给 DSH 用）
 

@@ -6,14 +6,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 
-const RUNTIME_WORKBENCH_ID = 'wb-dataelement-dsh-site-selection'
-const LEGACY_WORKBENCH_ID = 'site-selection'
+// Desktop resolves the identity from the repository; the client never compares it itself.
+const WORKBENCH_ID = 'dataelement/dsh-site-selection'
 
-async function client(storage = new Map(), { legacyService = false, sessionService = false, realSnapshot = false, publicCurrentSession = true } = {}) {
+async function client(storage = new Map(), { sessionService = false, realSnapshot = false, publicCurrentSession = true } = {}) {
   const posts = []
   let plugin, registration, loaderId, current = 's1', draft = '已有草稿', pending, occurrences = []
   const effects = [], callbacks = [], frameWindow = {}
-  const workbenchId = legacyService ? LEGACY_WORKBENCH_ID : RUNTIME_WORKBENCH_ID
+  const workbenchId = WORKBENCH_ID
   const state = { active: workbenchId, added: [workbenchId], sessionBindings: { s1: workbenchId, s2: workbenchId, other: 'another' } }
   const snapshot = () => realSnapshot
     ? { byId: Object.fromEntries(Object.keys(state.sessionBindings).map(id => [id, { retainedBy: { mainView: id === current ? 1 : 0 } }])) }
@@ -33,10 +33,8 @@ async function client(storage = new Map(), { legacyService = false, sessionServi
     callbacks.forEach(cb => cb())
     return current
   }
-  if (!legacyService) {
-    desktopWorkbenches.isActive = () => state.active === workbenchId && state.added.includes(workbenchId)
-    desktopWorkbenches.ownsSession = sessionId => desktopWorkbenches.isActive() && state.sessionBindings[sessionId] === workbenchId
-  }
+  desktopWorkbenches.isActive = () => state.active === workbenchId && state.added.includes(workbenchId)
+  desktopWorkbenches.ownsSession = sessionId => desktopWorkbenches.isActive() && state.sessionBindings[sessionId] === workbenchId
   const ctx = {
     effect: fn => effects.push(fn()),
     sessions: { list: { getSnapshot: snapshot, subscribe: cb => { callbacks.push(cb); return () => {} } }, scope: () => ({ get: () => ({ input: { for: () => ({ state: { getSnapshot: () => ({ draft, occurrences }) }, setDraft: value => { draft = value } }) } }) }) },
@@ -56,25 +54,45 @@ async function client(storage = new Map(), { legacyService = false, sessionServi
   })
   plugin.apply(ctx)
   await new Promise(resolve => setImmediate(resolve))
-  return { plugin, state, storage, posts, ensured, workbenchId, loaderId, registration: () => registration,
+  return { plugin, state, storage, posts, ensured, workbenchId, loaderId, desktopWorkbenches, registration: () => registration,
     frame: { contentWindow: frameWindow }, event: { origin, source: frameWindow, data: { project: 'project-a' } }, draft: () => draft, chips: (value = true) => { occurrences = value ? [{}] : [] },
     switch: id => { current = id; callbacks.forEach(cb => cb()) }, defer: promise => { pending = promise } }
 }
 
-test('declares the package loader, stable runtime id, and repository identity', async () => {
+test('registers by repository without a legacy id or a stale version', async () => {
   const c = await client()
   assert.equal(c.loaderId, 'dsh-site-selection')
-  assert.equal(c.plugin.RUNTIME_WORKBENCH_ID, RUNTIME_WORKBENCH_ID)
-  assert.equal(c.plugin.LEGACY_WORKBENCH_ID, LEGACY_WORKBENCH_ID)
-  assert.equal(c.registration().id, RUNTIME_WORKBENCH_ID)
   assert.equal(c.registration().repository, 'https://github.com/dataelement/dsh-site-selection')
+  assert.equal('id' in c.registration(), false)
+  assert.equal('version' in c.registration(), false)
+  assert.equal(c.plugin.WORKBENCH_ID, undefined)
 })
 
-test('retains old-host state compatibility while the market migrates site-selection', async () => {
-  const c = await client(new Map(), { legacyService: true })
-  assert.equal(c.plugin.acceptedMessage(c.event, c.frame, 's1', 'project-a'), true)
-  c.state.active = 'another'
+test('opts into the compact header with exactly one toolbar marker', async () => {
+  const c = await client()
+  assert.equal(c.registration().headerLayout, 'compact')
+  assert.equal(c.registration().layout.businessSide, 'left')
+  const source = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8')
+  assert.equal(source.match(/'data-dsh-workbench-toolbar'/g).length, 1)
+  assert.match(source, /className: 'ss-menu', 'data-dsh-no-drag': ''/)
+  assert.doesNotMatch(source, /data-dsh-compact-(toolbar|valid)|-webkit-app-region/)
+})
+
+test('treats a host without ownership checks as not owning any session', async () => {
+  const c = await client()
+  delete c.desktopWorkbenches.isActive
+  delete c.desktopWorkbenches.ownsSession
   assert.equal(c.plugin.acceptedMessage(c.event, c.frame, 's1', 'project-a'), false)
+})
+
+test('new projects ask the user for a folder before anything is created', async () => {
+  const source = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8')
+  const create = source.slice(source.indexOf('    const submitCreate ='), source.indexOf('    const openFolder ='))
+  assert.ok(create.indexOf('await pickFolder()') < create.indexOf("postJson('/api/site-selection/projects'"))
+  assert.match(create, /if \(!folder\) return toast/)
+  assert.match(create, /\{ name, folder,/)
+  assert.match(source, /bridge\?\.uiWorkspace/)
+  assert.match(source, /'uiWorkspace'\]/)
 })
 
 test('iframe bridge accepts only its own frame, origin, active owner and project', async () => {
@@ -85,7 +103,7 @@ test('iframe bridge accepts only its own frame, origin, active owner and project
   assert.equal(check({ ...c.event, data: { project: 'project-b' } }), false)
   c.state.active = 'another'
   assert.equal(check(c.event), false)
-  c.state.active = RUNTIME_WORKBENCH_ID
+  c.state.active = WORKBENCH_ID
   c.switch('other')
   assert.equal(check(c.event), false)
 })
@@ -124,8 +142,10 @@ test('project selection cannot change the session after an async navigation race
 })
 
 const root = await mkdtemp(join(tmpdir(), 'site-workbench-'))
-process.env.DSH_SITE_SELECTION_ROOT = root
+process.env.DSH_SITE_SELECTION_STORE = join(root, 'store')
+process.env.DSH_SITE_SELECTION_ROOT = join(root, 'legacy')
 const host = await import('../src/index.js?workbench-test')
+const createProject = async name => host.ensureProject((await host.registerProject(name, await mkdtemp(join(root, 'picked-')))).slug, { name })
 function request(url, method = 'GET', body, extraHeaders = {}) {
   const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : [])
   Object.assign(req, { url, method, headers: { host: '127.0.0.1:5197', 'content-type': 'application/json', ...extraHeaders } })
@@ -135,7 +155,7 @@ function request(url, method = 'GET', body, extraHeaders = {}) {
 }
 
 test('many sessions share a business project with atomic persistent selections', async () => {
-  await host.ensureProject('a', { name: 'A' }); await host.ensureProject('b', { name: 'B' })
+  await createProject('a'); await createProject('b')
   await Promise.all([host.selectSessionProject('s1', 'a'), host.selectSessionProject('s2', 'a')])
   assert.deepEqual(await host.readSessionProjects(), { s1: 'a', s2: 'a' })
   await host.selectSessionProject('s1', 'b')
@@ -148,7 +168,7 @@ test('many sessions share a business project with atomic persistent selections',
 test('host blocks cross-origin and non-JSON writes and symlink file escape', async () => {
   assert.equal((await request('/api/site-selection/projects', 'POST', { name: 'no' }, { origin: 'https://evil.test' })).status, 403)
   assert.equal((await request('/api/site-selection/projects', 'POST', { name: 'no' }, { 'content-type': 'text/plain' })).status, 415)
-  const { folder } = await host.ensureProject('files', { name: 'Files' })
+  const { folder } = await createProject('files')
   const outside = join(root, 'outside.txt'); await writeFile(outside, 'private')
   await symlink(outside, join(folder, 'escape.txt'))
   assert.equal((await request('/api/site-selection/file?project=files&path=escape.txt')).status, 403)
@@ -173,7 +193,7 @@ test('business selection works without a session, survives reload and keeps sess
   assert.equal(c.posts.length, 0)
   assert.equal(c.plugin.acceptedMessage(event, c.frame, null, 'project-free'), false)
   assert.throws(() => c.plugin.fillDraft(null, 'not allowed'), /切换/)
-  c.state.sessionBindings.fresh = RUNTIME_WORKBENCH_ID; c.switch('fresh')
+  c.state.sessionBindings.fresh = WORKBENCH_ID; c.switch('fresh')
   assert.equal(c.plugin.acceptedMessage(event, c.frame, 'fresh', 'project-free'), true)
   assert.deepEqual(c.posts[0].body, { sessionId: 'fresh', project: 'project-free' })
   c.switch('s1')
@@ -196,14 +216,14 @@ test('onboarding queues without native session and restores a single draft deliv
   const c = await client(); c.switch(null); await c.plugin.openProject('new-business')
   assert.equal(c.draft(), '已有草稿')
   const restored = await client(c.storage); restored.switch(null)
-  restored.state.sessionBindings.new = RUNTIME_WORKBENCH_ID; restored.switch('new')
+  restored.state.sessionBindings.new = WORKBENCH_ID; restored.switch('new')
   assert.match(restored.draft(), /^已有草稿\n\n/)
   assert.match(restored.draft(), /先帮我选 10 个/)
   assert.equal(restored.draft().includes('\\n'), false)
   const once = restored.draft(); restored.plugin.flushInitialDraft()
   assert.equal(restored.draft(), once)
   const reloaded = await client(c.storage); reloaded.switch(null)
-  reloaded.state.sessionBindings.new = RUNTIME_WORKBENCH_ID; reloaded.switch('new')
+  reloaded.state.sessionBindings.new = WORKBENCH_ID; reloaded.switch('new')
   assert.equal(reloaded.draft(), '已有草稿')
 })
 test('creating a project opens an owned native session and fills its composer once', async () => {
@@ -233,7 +253,7 @@ test('real Desktop summary works when public currentSession is unavailable', asy
   c.switch(null)
   await c.plugin.openProject('new-business')
   assert.equal(c.draft(), '已有草稿')
-  c.state.sessionBindings.fresh = RUNTIME_WORKBENCH_ID
+  c.state.sessionBindings.fresh = WORKBENCH_ID
   c.switch('fresh')
   assert.match(c.draft(), /先帮我选 10 个/)
 })
@@ -242,7 +262,7 @@ test('a missing session service retains the prompt for later delivery', async ()
   c.switch(null)
   await c.plugin.openProject('new-business', { createSession: true })
   assert.equal(c.draft(), '已有草稿')
-  c.state.sessionBindings.later = RUNTIME_WORKBENCH_ID
+  c.state.sessionBindings.later = WORKBENCH_ID
   c.switch('later')
   assert.match(c.draft(), /先帮我选 10 个/)
 })
@@ -251,6 +271,6 @@ test('rich draft or hidden workbench retains initial request until its owner is 
   assert.equal(c.draft(), '已有草稿')
   c.state.active = 'other'; c.chips(false)
   assert.equal(c.plugin.flushInitialDraft(), false)
-  c.state.active = RUNTIME_WORKBENCH_ID; assert.equal(c.plugin.flushInitialDraft(), true)
+  c.state.active = WORKBENCH_ID; assert.equal(c.plugin.flushInitialDraft(), true)
   assert.match(c.draft(), /按回车发送/)
 })

@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, stat, writeFile, appendFile, realpath } from 'node:fs/promises'
 import { watch } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, extname, join, resolve } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { extractFeatures, TIER_LABEL, walkRadius,
@@ -16,7 +16,15 @@ export const inject = ['webServer', 'connection']
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
 const PUBLIC = join(ROOT, '..', 'public')
-const DATA_ROOT = process.env.DSH_SITE_SELECTION_ROOT
+// Project files live only in folders the user picked. The plugin keeps its own
+// index in the configured DSH data directory; apply() reads it from the bundle
+// patch, and this default only serves direct imports such as the tests.
+let storeRoot = process.env.DSH_SITE_SELECTION_STORE
+  ? resolve(process.env.DSH_SITE_SELECTION_STORE)
+  : join(homedir(), '.dsh', 'site-selection')
+// Releases before 1.3 kept every project under this default folder. It is read
+// once to adopt existing projects and is never created.
+const LEGACY_ROOT = process.env.DSH_SITE_SELECTION_ROOT
   ? resolve(process.env.DSH_SITE_SELECTION_ROOT)
   : join(homedir(), 'Documents', 'DSH 选址项目')
 const SCHEMA_VERSION = 1
@@ -137,10 +145,139 @@ export function slugify(value, fallback = '') {
   return cleaned || fallback
 }
 
-const campaignFolderFor = slug => {
-  const safe = slugify(slug)
-  if (!safe) throw new Error('项目标识不合法')
-  return join(DATA_ROOT, safe)
+class ProjectError extends Error {
+  constructor(status, message, code = '') {
+    super(message)
+    this.status = status
+    this.code = code
+  }
+}
+
+const exists = path => stat(path).then(() => true, () => false)
+
+async function writeJsonAtomic(target, value) {
+  await mkdir(dirname(target), { recursive: true })
+  const temp = `${target}.${randomUUID()}.tmp`
+  await writeFile(temp, JSON.stringify(value, null, 2), 'utf8')
+  await rename(temp, target)
+}
+
+// ── project index ────────────────────────────────────────
+// slug → { folder, name }. The name is only shown when the folder is missing.
+const registryPath = () => join(storeRoot, 'projects.json')
+let registryQueue = Promise.resolve()
+
+async function loadRegistry() {
+  try {
+    const saved = JSON.parse(await readFile(registryPath(), 'utf8'))
+    if (!saved?.projects || typeof saved.projects !== 'object' || Array.isArray(saved.projects)) throw new Error('Invalid project index')
+    return saved.projects
+  } catch (error) { if (error.code !== 'ENOENT') throw error }
+  // First run after the move: adopt what the old default folder already holds.
+  const projects = {}
+  for (const entry of await readdir(LEGACY_ROOT, { withFileTypes: true }).catch(() => [])) {
+    const id = slugify(entry.name)
+    const folder = join(LEGACY_ROOT, entry.name)
+    if (!entry.isDirectory() || entry.name.startsWith('.') || !id || Object.hasOwn(projects, id)) continue
+    if (await exists(join(folder, 'project.json'))) projects[id] = { folder, name: entry.name }
+  }
+  return projects
+}
+
+function updateRegistry(change) {
+  const task = registryQueue.then(async () => {
+    const projects = await loadRegistry()
+    const result = await change(projects)
+    await writeJsonAtomic(registryPath(), { version: 1, projects })
+    return result
+  })
+  registryQueue = task.catch(() => {})
+  return task
+}
+
+async function projectFolder(slug) {
+  const id = slugify(slug)
+  if (!id) throw new ProjectError(400, '项目标识不合法')
+  await registryQueue
+  const entry = (await loadRegistry())[id]
+  if (!entry) throw new ProjectError(404, '项目不存在')
+  return { id, folder: entry.folder }
+}
+
+async function chosenFolder(folder) {
+  if (typeof folder !== 'string' || !isAbsolute(folder)) throw new ProjectError(400, '请先选择项目文件夹')
+  const target = resolve(folder)
+  if (!(await stat(target).catch(() => null))?.isDirectory()) throw new ProjectError(400, '所选文件夹不存在')
+  return target
+}
+
+const claimedBy = (projects, folder) => Object.keys(projects).find(id => projects[id].folder === folder)
+
+function uniqueSlug(projects, base) {
+  let slug = base, suffix = 2
+  while (Object.hasOwn(projects, slug)) slug = `${base}-${suffix++}`
+  return { slug, suffix }
+}
+
+/** Register a new project in a folder the user picked; files are written by ensureProject. */
+export async function registerProject(name, folder) {
+  const target = await chosenFolder(folder)
+  if (await exists(join(target, 'project.json'))) throw new ProjectError(409, '这个文件夹里已经有选址项目，请用「打开已有项目文件夹」')
+  const base = slugify(name, `project-${Date.now()}`)
+  return updateRegistry(projects => {
+    if (claimedBy(projects, target)) throw new ProjectError(409, '这个文件夹已经是一个选址项目')
+    const { slug, suffix } = uniqueSlug(projects, base)
+    // The slug was always de-duplicated, but the DISPLAY name was not, so two
+    // projects could sit in the picker under one identical label with no way to
+    // tell them apart — and picking the wrong one looks exactly like data loss.
+    const label = slug === base ? name : `${name}（${suffix - 1}）`
+    projects[slug] = { folder: target, name: label }
+    return { slug, label }
+  })
+}
+
+async function readProjectFile(folder) {
+  try { return JSON.parse(await readFile(join(folder, 'project.json'), 'utf8')) }
+  catch { throw new ProjectError(400, '这个文件夹里没有可读取的选址项目（project.json）') }
+}
+
+/** Add an existing project folder, for example one moved by the user. */
+export async function openProjectFolder(folder) {
+  const target = await chosenFolder(folder)
+  const raw = await readProjectFile(target)
+  const name = text(raw.project?.name, 80) || basename(target)
+  return updateRegistry(projects => {
+    const known = claimedBy(projects, target)
+    if (known) return known
+    const { slug } = uniqueSlug(projects, slugify(raw.project?.id || name, `project-${Date.now()}`))
+    projects[slug] = { folder: target, name }
+    return slug
+  })
+}
+
+/** Point a project whose folder was moved at its new location. */
+export async function relocateProject(slug, folder) {
+  const id = slugify(slug)
+  const target = await chosenFolder(folder)
+  await readProjectFile(target)
+  return updateRegistry(projects => {
+    if (!projects[id]) throw new ProjectError(404, '项目不存在')
+    const owner = claimedBy(projects, target)
+    if (owner && owner !== id) throw new ProjectError(409, '这个文件夹已经是另一个选址项目')
+    projects[id] = { ...projects[id], folder: target }
+    return id
+  })
+}
+
+/** Forget a project. Its folder belongs to the user and is left untouched. */
+export function removeProject(slug) {
+  const id = slugify(slug)
+  return updateRegistry(projects => {
+    const entry = projects[id]
+    if (!entry) throw new ProjectError(404, '项目不存在')
+    delete projects[id]
+    return entry.folder
+  })
 }
 
 // ── shape ────────────────────────────────────────────────
@@ -603,8 +740,11 @@ async function writeContext(folder, state, scores) {
 
 // ── persistence ──────────────────────────────────────────
 export async function ensureProject(slug, seed = {}) {
-  const folder = campaignFolderFor(slug)
-  const id = slugify(slug)
+  const { id, folder } = await projectFolder(slug)
+  // A moved or deleted folder is chosen again, never silently recreated.
+  if (!(await stat(folder).catch(() => null))?.isDirectory()) {
+    throw new ProjectError(410, `项目文件夹不存在：${folder}。请在项目菜单中重新选择它的位置。`, 'folder-missing')
+  }
   await Promise.all([
     mkdir(join(folder, 'photos'), { recursive: true }),
     mkdir(join(folder, 'exports'), { recursive: true }),
@@ -655,17 +795,15 @@ function projectSummary(state) {
 }
 
 async function listProjects() {
-  await mkdir(DATA_ROOT, { recursive: true })
-  const entries = await readdir(DATA_ROOT, { withFileTypes: true })
+  await registryQueue
   const rows = []
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
-    const id = slugify(entry.name)
-    if (!id) continue
+  for (const [id, { folder, name }] of Object.entries(await loadRegistry())) {
     try {
-      const raw = JSON.parse(await readFile(join(DATA_ROOT, entry.name, 'project.json'), 'utf8'))
-      rows.push(projectSummary(migrate(raw, join(DATA_ROOT, entry.name), id)))
-    } catch {}
+      const raw = JSON.parse(await readFile(join(folder, 'project.json'), 'utf8'))
+      rows.push({ ...projectSummary(migrate(raw, folder, id)), folder })
+    } catch {
+      rows.push({ id, name: name || id, folder, missing: true, sites: 0, updatedAt: '', statusLabel: '找不到项目文件夹' })
+    }
   }
   return rows.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
 }
@@ -882,10 +1020,14 @@ async function loadSample(folder, state, which = 'shanghai-coffee') {
 // Session-to-business-project selections are many-to-one and independent of
 // native DSH workspace membership. Serialize atomic writes to avoid lost updates.
 let bindingQueue = Promise.resolve()
-export async function readSessionProjects() {
-  let bindings = {}
-  try { bindings = JSON.parse(await readFile(join(DATA_ROOT, '.desktop-session-projects.json'), 'utf8')) }
+const bindingsPath = () => join(storeRoot, 'session-projects.json')
+async function readBindingFile(path) {
+  try { return JSON.parse(await readFile(path, 'utf8')) }
   catch (error) { if (error.code !== 'ENOENT') throw error }
+}
+export async function readSessionProjects() {
+  const bindings = await readBindingFile(bindingsPath())
+    ?? await readBindingFile(join(LEGACY_ROOT, '.desktop-session-projects.json')) ?? {}
   if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) throw new Error('Invalid session project store')
   // Read legacy bindings only as selection hints. Never open or create sessions.
   for (const row of await listProjects()) {
@@ -897,13 +1039,10 @@ const validSessionId = id => typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._
 export function selectSessionProject(sessionId, project) {
   const task = bindingQueue.then(async () => {
     if (!validSessionId(sessionId) || typeof project !== 'string' || !project || slugify(project) !== project) throw new Error('Invalid session/project')
-    if (!(await listProjects()).some(row => row.id === project)) throw new Error('Project not found')
+    if (!(await listProjects()).some(row => row.id === project && !row.missing)) throw new Error('Project not found')
     const bindings = await readSessionProjects()
     bindings[sessionId] = project
-    const target = join(DATA_ROOT, '.desktop-session-projects.json')
-    const temp = `${target}.${randomUUID()}.tmp`
-    await writeFile(temp, JSON.stringify(bindings), 'utf8')
-    await rename(temp, target)
+    await writeJsonAtomic(bindingsPath(), bindings)
     return bindings
   })
   bindingQueue = task.catch(() => {})
@@ -921,6 +1060,14 @@ function validateRequest(req) {
 }
 
 export async function handleApi(req, res) {
+  try { return await routeApi(req, res) }
+  catch (error) {
+    if (!(error instanceof ProjectError)) throw error
+    return json(res, error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) })
+  }
+}
+
+async function routeApi(req, res) {
   const rejected = validateRequest(req)
   if (rejected) return json(res, rejected, { error: 'Request origin or content type rejected' })
   const url = new URL(req.url || '/', 'http://127.0.0.1')
@@ -952,9 +1099,7 @@ export async function handleApi(req, res) {
    */
   if (url.pathname === '/api/site-selection/watch') {
     if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
-    const slug = slugify(url.searchParams.get('project') || '')
-    if (!slug) return json(res, 400, { error: '缺少 project 参数' })
-    const folder = campaignFolderFor(slug)
+    const { folder } = await projectFolder(projectParam(url))
     const statePath = join(folder, 'project.json')
     const since = String(url.searchParams.get('since') || '')
     const revOf = async () => {
@@ -997,22 +1142,13 @@ export async function handleApi(req, res) {
   }
 
   if (url.pathname === '/api/site-selection/projects') {
-    // `root` lets the client identify the DSH workspaces this plugin created:
-    // deleting a project must also retire its workspace, or the sidebar keeps
-    // showing folders for projects that no longer exist.
-    if (req.method === 'GET') return json(res, 200, { projects: await listProjects(), root: DATA_ROOT })
+    if (req.method === 'GET') return json(res, 200, { projects: await listProjects() })
     if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
     const payload = await readBody(req)
     const name = text(payload.name, 80)
     if (!name) return json(res, 400, { error: '项目名称不能为空' })
-    const base = slugify(name, `project-${Date.now()}`)
-    const existing = await listProjects()
-    let slug = base, suffix = 2
-    while (existing.some(row => row.id === slug)) slug = `${base}-${suffix++}`
-    // The folder was already de-duplicated, but the DISPLAY name was not, so two
-    // projects could sit in the picker under one identical label with no way to
-    // tell them apart — and picking the wrong one looks exactly like data loss.
-    const label = slug === base ? name : `${name}（${suffix - 1}）`
+    // The client asks the user for the folder first; nothing is created without it.
+    const { slug, label } = await registerProject(name, payload.folder)
     const { folder, state } = await ensureProject(slug, { name: label })
     if (payload.sample) {
       const log = await loadSample(folder, state, typeof payload.sample === 'string' ? payload.sample : undefined)
@@ -1030,20 +1166,29 @@ export async function handleApi(req, res) {
     return json(res, 201, { project: projectSummary(state) })
   }
 
+  if (url.pathname === '/api/site-selection/projects/open') {
+    if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+    const payload = await readBody(req)
+    const slug = await openProjectFolder(payload.folder)
+    const { state } = await ensureProject(slug)
+    return json(res, 200, { project: projectSummary(state) })
+  }
+
+  if (url.pathname === '/api/site-selection/projects/relocate') {
+    if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+    const payload = await readBody(req)
+    const slug = await relocateProject(payload.project || '', payload.folder)
+    const { state } = await ensureProject(slug)
+    return json(res, 200, { project: projectSummary(state) })
+  }
+
   if (url.pathname === '/api/site-selection/projects/delete') {
     if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
     const payload = await readBody(req)
-    const slug = slugify(payload.project || '')
-    if (!slug) return json(res, 400, { error: '缺少 project 参数' })
-    const folder = campaignFolderFor(slug)
-    try { await stat(folder) } catch { return json(res, 404, { error: '项目不存在' }) }
-    // Moved, never unlinked: a project folder holds field notes and decisions
-    // that took real legwork, and this is one click away in a menu.
-    const trash = join(DATA_ROOT, '.trash')
-    await mkdir(trash, { recursive: true })
-    const target = join(trash, `${slug}-${Date.now()}`)
-    await rename(folder, target)
-    return json(res, 200, { ok: true, movedTo: target })
+    if (!slugify(payload.project || '')) return json(res, 400, { error: '缺少 project 参数' })
+    // The folder holds field notes and decisions that took real legwork, and it is
+    // the user's own location: removing a project only drops it from the list.
+    return json(res, 200, { ok: true, folder: await removeProject(payload.project) })
   }
 
   if (url.pathname === '/api/site-selection/action') {
@@ -1141,10 +1286,12 @@ export async function handleApi(req, res) {
   return json(res, 404, { error: 'not found' })
 }
 
-export function apply(ctx) {
+export function apply(ctx, config) {
+  if (typeof config?.root === 'string' && config.root) storeRoot = resolve(config.root)
   const routes = [...Object.keys(ASSETS),
     '/api/site-selection/bootstrap', '/api/site-selection/projects', '/api/site-selection/session-projects',
     '/api/site-selection/action', '/api/site-selection/file', '/api/site-selection/projects/delete',
+    '/api/site-selection/projects/open', '/api/site-selection/projects/relocate',
     '/api/site-selection/datasets', '/api/site-selection/dataset', '/api/site-selection/probe',
     '/api/site-selection/market', '/api/site-selection/watch']
   for (const path of routes) {
