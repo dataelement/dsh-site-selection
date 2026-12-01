@@ -17,13 +17,13 @@ Describe what you want to DSH in plain language and it searches with the same mo
 - **Site-visit loop.** To visit → visited → in review → signed / rejected, each step one click in the list. Decisions are recorded and can be reverted.
 - **Add a city with one command.** `fetch-city.mjs` builds the dataset. Restart and it is ready, no code changes.
 
-## Desktop workbench adapter (1.2.2)
+## Desktop workbench adapter (1.3.0)
 
-Requires DSH Desktop exposing `desktopWorkbenches.register`, `isActive`, and `ownsSession`. Once the provider plugin is installed, add and open Store Site Selection from Workbench Market. Desktop owns pinning, repository identity, switching, and session ownership. The runtime ID is `wb-dataelement-dsh-site-selection`; the market entry declares `legacyWorkbenchIds: [site-selection]` so Desktop can migrate state, favorites, and session ownership from older local installations.
+Requires DSH Desktop (Harness 0.2 line) exposing `desktopWorkbenches.register`, `isActive`, and `ownsSession`. Install Store Site Selection from Workbench Market, choose Restart Now in the top notice or Harness → Restart Harness, then open it from the Workbench switcher at the top left. Desktop owns pinning, identity, switching, and session ownership: the workbench identity is the repository `dataelement/dsh-site-selection`, and registration no longer declares a runtime ID. The market entry keeps `workbenchId` and `legacyWorkbenchIds: [site-selection]` so Desktop can migrate state, favorites, and session ownership from older installations.
 
-The business panel occupies 65% on the left and the native conversation remains the single Agent input. Public navigation, settings, modes, models, tools and permissions stay under Desktop and the current native session. Creating a business project asks Desktop to create and open a workbench-owned native session. Opening an existing business project does not create a session.
+The business panel occupies 65% on the left and the native conversation remains the single Agent input. The toolbar uses the compact header layout (`headerLayout: 'compact'`); Desktop provides window dragging and macOS system-control clearance. Public navigation, settings, modes, models, tools and permissions stay under Desktop and the current native session. Creating a business project asks Desktop to create and open a workbench-owned native session. Opening an existing business project does not create a session.
 
-Open the workbench to select, create and edit a business project immediately. Creating a project opens a native session and fills its draft with the onboarding prompt for review; it does not send the prompt. Existing projects remain browsable and editable without a session. A business project is independent of a native workspace folder. Several sessions can share a business project; each session remembers its own selection in `.desktop-session-projects.json` in the data root. Without a session, the last business selection is stored in localStorage for the current Desktop origin. A new session inherits that selection; explicit existing session mappings take precedence. Legacy project.sessionId is a selection hint only and cannot revive old sessions or workspaces.
+Open the workbench to select, create and edit a business project immediately. Creating a project first asks you to choose or create its folder in the system directory picker; cancelling creates nothing, and project files are written only to that folder. It then opens a native session and fills its draft with the onboarding prompt for review; it does not send the prompt. Existing projects remain browsable and editable without a session. A business project is independent of a native workspace folder. Several sessions can share a business project; each session remembers its own selection in `site-selection/session-projects.json` in the DSH data directory. Without a session, the last business selection is stored in localStorage for the current Desktop origin. A new session inherits that selection; explicit existing session mappings take precedence. Legacy project.sessionId is a selection hint only and cannot revive old sessions or workspaces.
 
 Switching workbenches or sessions preserves mounted business iframes. Only messages from the active owned session and its exact same-origin frame can append to the native draft, without replacing text or sending it. Save business form changes before leaving the entire workbench page or restarting.
 
@@ -32,7 +32,7 @@ npm run check
 npm pack --dry-run
 ```
 
-The package contains client/server code, city data, and samples. `workbench.json` remains only for older tooling; the current market contract uses `package.json`, runtime registration, and genuine screenshots in this repository. The host plugin installer loads the provider, after which Desktop can merge it with the market entry. Public listing still requires a separate directory pull request to `awesome-dsh-workbench`.
+The package contains client/server code, city data, and samples. The installation contract is `package.json`, runtime registration, and genuine screenshots in this repository; `workbench.json` is no longer shipped. The host plugin installer loads the provider, after which Desktop can merge it with the market entry. Public listing still requires a separate directory pull request to `awesome-dsh-workbench`.
 
 The current market metadata draft lives at [`docs/market-entry.yml`](docs/market-entry.yml). It supports source review and the later directory submission; Desktop does not read it as runtime configuration.
 
@@ -149,8 +149,9 @@ Overpass is a free service and a district takes a while. **If it is interrupted,
 | 3D buildings | 3,011 (tallest 528 m) | 4,459 (tallest 632 m) | 4,195 (tallest 440 m) |
 | Simulated listings | 2,700 | 1,900 | 1,300 |
 
-Project files live in `~/Documents/DSH 选址项目/<project name>/`, configurable with `DSH_SITE_SELECTION_ROOT`.
-Deleting a project moves it to `.trash/` in the same directory. Nothing is removed.
+Project files live only in the folder you chose when creating the project; the workbench keeps its project list in `site-selection/projects.json` in the DSH data directory.
+Releases before 1.3.0 stored projects in `~/Documents/DSH 选址项目/`. On first launch after upgrading, existing projects there are added to the list in place; the workbench never creates that folder again.
+If a project folder is moved or deleted, the project menu marks it as missing and lets you choose its new location; the workbench never recreates an empty project in the old place. Removing a project from the list leaves its folder untouched, and Open existing project folder adds it back.
 
 ## Command line (used by DSH)
 

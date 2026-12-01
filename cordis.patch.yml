@@ -1,4 +1,7 @@
 # Local Desktop workbench provider; global navigation belongs to Desktop.
+# root holds only the project index; project files stay in folders the user picks.
 - insert:
     - id: site-selection
       name: dsh-site-selection
+      config:
+        root: !!js dshHomePath('site-selection')

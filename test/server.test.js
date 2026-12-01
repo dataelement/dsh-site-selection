@@ -1,12 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const root = await mkdtemp(join(tmpdir(), 'dsh-site-selection-'))
-process.env.DSH_SITE_SELECTION_ROOT = root
-const { applyAction, ensureProject, migrate, slugify, STATUS_LABEL } = await import('../src/index.js')
+process.env.DSH_SITE_SELECTION_STORE = join(root, 'store')
+process.env.DSH_SITE_SELECTION_ROOT = join(root, 'legacy')
+const { applyAction, ensureProject: openProject, migrate, registerProject, slugify, STATUS_LABEL } = await import('../src/index.js')
+
+// A seed means "create": the user has picked a fresh folder for it. Without a
+// seed the project must already be registered, exactly as in the workbench.
+async function ensureProject(slug, seed) {
+  if (!seed) return openProject(slug)
+  const { slug: id } = await registerProject(slug, await mkdtemp(join(tmpdir(), 'ss-project-')))
+  return openProject(id, seed)
+}
 
 test('slugify keeps CJK readable and cannot escape the data root', () => {
   assert.equal(slugify('静安示例项目'), '静安示例项目')
@@ -16,8 +25,12 @@ test('slugify keeps CJK readable and cannot escape the data root', () => {
 })
 
 test('a new project starts empty and creates its folder structure', async () => {
-  const { folder, state, scores } = await ensureProject('q2-拓展', { name: 'Q2 拓展' })
-  assert.equal(folder, join(root, 'q2-拓展'))
+  const picked = await mkdtemp(join(tmpdir(), 'ss-picked-'))
+  const { slug } = await registerProject('q2-拓展', picked)
+  const { folder, state, scores } = await openProject(slug, { name: 'Q2 拓展' })
+  assert.equal(folder, picked, '项目文件只写进用户选的文件夹')
+  assert.equal(state.project.folder, picked)
+  await assert.rejects(stat(join(root, 'legacy')), '旧默认目录不能被创建')
   assert.deepEqual(state.sites, [])
   assert.deepEqual(state.pois, [])
   assert.equal(state.stores, undefined, '自有门店模式已移除')
@@ -115,18 +128,14 @@ test('backing out of a decision clears the record; final states need `decide`', 
 })
 
 test('project files written with the retired 待初筛 stage load as 待看', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-legacy-'))
-  process.env.DSH_SITE_SELECTION_ROOT = dir
-  const mod = await import(`../src/index.js?legacy=${Date.now()}`)
-  const { folder } = await mod.ensureProject('旧文件', { name: '旧文件' })
+  const { folder } = await ensureProject('旧文件', { name: '旧文件' })
   await writeFile(join(folder, 'project.json'), JSON.stringify({
     project: { name: '旧文件' },
     sites: [{ id: 'site-1', name: '铺', status: 'screening' }],
   }), 'utf8')
-  const { state } = await mod.ensureProject('旧文件')
+  const { state } = await ensureProject('旧文件')
   assert.equal(state.sites[0].status, 'tovisit')
   assert.ok(!state.ignoredFields.some(f => f.startsWith('sites[].status =')), '旧状态是迁移，不是错误')
-  process.env.DSH_SITE_SELECTION_ROOT = root
 })
 
 test('tri-state hard conditions round-trip as booleans and null', async () => {
@@ -257,16 +266,13 @@ test('fields the workbench discards are reported back to DSH', async () => {
   // DSH edits project.json directly and gets no error when a field is dropped,
   // so it reports success for a change that never landed. The only place it
   // will read the truth is CONTEXT.md, which is rewritten on every bootstrap.
-  const dir = await mkdtemp(join(tmpdir(), 'ss-ignored-'))
-  process.env.DSH_SITE_SELECTION_ROOT = dir
-  const mod = await import(`../src/index.js?ignored=${Date.now()}`)
-  const { folder } = await mod.ensureProject('回报测试', { name: '回报测试' })
+  const { folder } = await ensureProject('回报测试', { name: '回报测试' })
 
   await writeFile(join(folder, 'project.json'), JSON.stringify({
     project: { name: '回报测试' },
     sites: [{ id: 'site-1', name: '铺', score: 91, tier: 'visit', notes: '随手写', status: '瞎填的' }],
   }), 'utf8')
-  const { state } = await mod.ensureProject('回报测试')
+  const { state } = await ensureProject('回报测试')
 
   assert.ok(state.ignoredFields.includes('sites[].score'))
   assert.ok(state.ignoredFields.includes('sites[].notes'))
@@ -300,10 +306,7 @@ test('every delegated click target sits inside the element it is delegated from'
 })
 
 test('a unit is attached to the nearest location, and locations stay top level', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'ss-tree-'))
-  process.env.DSH_SITE_SELECTION_ROOT = dir
-  const mod = await import(`../src/index.js?tree=${Date.now()}`)
-  const { folder } = await mod.ensureProject('层级测试', { name: '层级测试' })
+  const { folder } = await ensureProject('层级测试', { name: '层级测试' })
 
   // Written the way it looked before the two-level model existed: units with no
   // kind and no parent, sitting alongside the locations.
@@ -316,7 +319,7 @@ test('a unit is attached to the nearest location, and locations stay top level',
       { id: 'u-2', name: '铺 2', lng: 116.4998, lat: 39.9002, source: '铺源 lst-2' },
     ],
   }), 'utf8')
-  const { state } = await mod.ensureProject('层级测试')
+  const { state } = await ensureProject('层级测试')
   const by = Object.fromEntries(state.sites.map(s => [s.id, s]))
 
   assert.equal(by['loc-a'].kind, 'location', '没有 kind 的默认是位置')
@@ -324,7 +327,7 @@ test('a unit is attached to the nearest location, and locations stay top level',
   // Units keep their own kind once set, and land under whichever location is closer.
   by['u-1'].kind = 'unit'; by['u-2'].kind = 'unit'
   await writeFile(join(folder, 'project.json'), JSON.stringify(state), 'utf8')
-  const again = (await mod.ensureProject('层级测试')).state
+  const again = (await ensureProject('层级测试')).state
   const map = Object.fromEntries(again.sites.map(s => [s.id, s]))
   assert.equal(map['u-1'].parentId, 'loc-a', '铺 1 应挂在更近的 A 下')
   assert.equal(map['u-2'].parentId, 'loc-b', '铺 2 应挂在更近的 B 下')
@@ -332,10 +335,7 @@ test('a unit is attached to the nearest location, and locations stay top level',
 })
 
 test('a unit whose parent disappeared is re-homed rather than orphaned', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'ss-reparent-'))
-  process.env.DSH_SITE_SELECTION_ROOT = dir
-  const mod = await import(`../src/index.js?reparent=${Date.now()}`)
-  const { folder } = await mod.ensureProject('重挂测试', { name: '重挂测试' })
+  const { folder } = await ensureProject('重挂测试', { name: '重挂测试' })
   await writeFile(join(folder, 'project.json'), JSON.stringify({
     project: { name: '重挂测试' },
     sites: [
@@ -344,6 +344,6 @@ test('a unit whose parent disappeared is re-homed rather than orphaned', async (
       { id: 'u-1', kind: 'unit', parentId: 'loc-gone', name: '铺', lng: 116.461, lat: 39.901 },
     ],
   }), 'utf8')
-  const { state } = await mod.ensureProject('重挂测试')
+  const { state } = await ensureProject('重挂测试')
   assert.equal(state.sites.find(s => s.id === 'u-1').parentId, 'loc-live')
 })
