@@ -13,12 +13,12 @@ test('the repository is the one workbench identity; legacy ids stay only in the 
   const market = await readFile(new URL('docs/market-entry.yml', root), 'utf8')
 
   assert.equal(pkg.name, 'dsh-site-selection')
-  assert.equal(pkg.version, '1.3.0')
+  assert.equal(pkg.version, '1.3.1')
   assert.equal(pkg.repository.url, `git+${repository}.git`)
   assert.ok(!pkg.files.includes('workbench.json'))
   assert.ok(pkg.dsh.client.inject.includes('dsh-desktop-workbenches'))
   for (const name of ['@deepseek-ai/dsh-host-webserver', '@deepseek-ai/dsh-client-connection']) {
-    assert.equal(pkg.peerDependencies[name], '>=0.1.5-rc.2 <0.3.0-0')
+    assert.equal(pkg.peerDependencies[name], '>=0.1.5-rc.2 <0.3.0-0 || 0.2.3-alpha.3 || 0.3.0-rc.2')
   }
   assert.match(client, /__ModuleLoader__\.load\(\{ id: 'dsh-site-selection'/)
   assert.doesNotMatch(client, new RegExp(runtimeId))
