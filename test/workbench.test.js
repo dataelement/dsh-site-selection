@@ -317,3 +317,21 @@ test('all routes reject missing, revoked and non-owner peers before handling req
     assert.equal(await statusFor(), 503)
   }
 })
+
+test('the toolbar is notified when a saved site is added or removed, including through a project refresh', async () => {
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8')
+  const messages = []
+  const origin = 'dsh-app://app'
+  const window = { location: { origin }, parent: { postMessage: (data, target) => messages.push([data.type, data.project, target]) } }
+  const adopt = vm.runInNewContext(source.slice(source.indexOf('function adopt(data)'), source.indexOf('async function load({ quiet')) + '\nadopt',
+    { state: {}, window, project: 'project-a' })
+  const update = (sites, name = 'A') => adopt({ state: { sites, project: { name } } })
+  update([])
+  assert.equal(messages.length, 0)
+  update([{ id: 1 }])
+  update([{ id: 1, name: 'edited' }])
+  assert.equal(messages.length, 1)
+  update([])
+  update([], 'B')
+  assert.deepEqual(messages, Array(3).fill(['dsh-site-selection:projects-changed', 'project-a', origin]))
+})
