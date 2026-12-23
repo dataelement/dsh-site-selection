@@ -1181,11 +1181,17 @@ async function callJson(path, options) {
   return result
 }
 function adopt(data) {
+  const previous = state.data
   state.data = data.state
   state.scores = data.scores || {}
   state.mode = data.mode || 'yield'
   if (data.folder) state.folder = data.folder
   if (data.revision !== undefined) state.revision = data.revision
+  // The toolbar lists projects separately. Refresh only when its summary changes.
+  if (previous && project && window.parent !== window &&
+      (previous.sites?.length !== data.state.sites?.length || previous.project?.name !== data.state.project?.name)) {
+    window.parent.postMessage({ type: 'dsh-site-selection:projects-changed', project }, window.location.origin)
+  }
 }
 
 async function load({ quiet = false } = {}) {

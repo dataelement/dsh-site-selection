@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
+import { requestRejection } from './request-auth.js'
 import { extractFeatures, TIER_LABEL, walkRadius,
   fitReferenceModel, fitDistrictModel, rankAgainstReference, indexFloorGrid, indexPois,
   indexBasemap, indexMarket, rivalKindsOf, RETAIL_KINDS, FORMATS, formatOf,
@@ -1297,9 +1298,10 @@ export function apply(ctx, config) {
   for (const path of routes) {
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact', path,
-      handler: (req, res) => {
-        const rejection = ctx.connection?.requestRejection?.(req)
-        if (!ctx.connection?.requestRejection || rejection !== undefined) return json(res, rejection || 403, { error: 'Authentication required' })
+      auth: 'required',
+      handler: (req, res, peer) => {
+        const rejection = requestRejection(ctx.connection, req, peer)
+        if (rejection !== undefined) return json(res, rejection, { error: 'Authentication required' })
         return handleApi(req, res).catch(error => json(res, 500, { error: error instanceof Error ? error.message : String(error) }))
       },
     }), `dsh-site-selection: ${path}`)

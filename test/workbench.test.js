@@ -274,3 +274,64 @@ test('rich draft or hidden workbench retains initial request until its owner is 
   c.state.active = WORKBENCH_ID; assert.equal(c.plugin.flushInitialDraft(), true)
   assert.match(c.draft(), /按回车发送/)
 })
+
+test('Desktop authenticates both the workbench page and the project list', async () => {
+  const routes = []
+  const connection = {}
+  host.apply({ effect: fn => fn(), webServer: { register: route => { routes.push(route); return () => {} } }, connection })
+  assert.ok(routes.length > 0 && routes.every(route => route.auth === 'required'))
+  const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+  for (const url of ['/api/site-selection/app', '/api/site-selection/projects']) {
+    const route = routes.find(r => r.path === url)
+    let status
+    const res = { writeHead(code) { status = code }, end() {} }
+    await route.handler({ url, method: 'GET', headers: { host: '127.0.0.1' } }, res, owner)
+    assert.equal(status, 200, url)
+  }
+})
+
+test('all routes reject missing, revoked and non-owner peers before handling requests', async () => {
+  const routes = []
+  const connection = {}
+  host.apply({ effect: fn => fn(), webServer: { register: route => { routes.push(route); return () => {} } }, connection })
+  const controller = new AbortController()
+  const revoked = { principal: { kind: 'owner' }, signal: controller.signal }
+  controller.abort()
+  const viewer = { principal: { kind: 'viewer' }, signal: new AbortController().signal }
+  for (const route of routes) {
+    const request = { url: route.path, method: 'POST', headers: {} }
+    const statusFor = async peer => {
+      let status
+      await route.handler(request, { writeHead(code) { status = code }, end() {} }, peer)
+      return status
+    }
+    delete connection.requestRejection
+    assert.equal(await statusFor(), 503)
+    connection.requestRejection = () => undefined
+    assert.equal(await statusFor(viewer), 403)
+    assert.equal(await statusFor(revoked), 401)
+    assert.equal(await statusFor({}), 401)
+    connection.requestRejection = () => 403
+    assert.equal(await statusFor(), 403)
+    connection.requestRejection = () => { throw new Error('unavailable') }
+    assert.equal(await statusFor(), 503)
+  }
+})
+
+test('the toolbar is notified when a saved site is added or removed, including through a project refresh', async () => {
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8')
+  const messages = []
+  const origin = 'dsh-app://app'
+  const window = { location: { origin }, parent: { postMessage: (data, target) => messages.push([data.type, data.project, target]) } }
+  const adopt = vm.runInNewContext(source.slice(source.indexOf('function adopt(data)'), source.indexOf('async function load({ quiet')) + '\nadopt',
+    { state: {}, window, project: 'project-a' })
+  const update = (sites, name = 'A') => adopt({ state: { sites, project: { name } } })
+  update([])
+  assert.equal(messages.length, 0)
+  update([{ id: 1 }])
+  update([{ id: 1, name: 'edited' }])
+  assert.equal(messages.length, 1)
+  update([])
+  update([], 'B')
+  assert.deepEqual(messages, Array(3).fill(['dsh-site-selection:projects-changed', 'project-a', origin]))
+})
